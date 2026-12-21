@@ -896,3 +896,60 @@ fn compatible_upgrade_interleaved() {
     assert_eq!(client.version(), Version::Version1);
     assert_version(&close.unwrap(), Version::Version1.wire_version());
 }
+
+/// A valid Version Negotiation packet shows that the server speaks QUIC. The
+/// restarted connection does not use `single_handshake_flight`, it sends PTO
+/// probes instead of closing.
+#[test]
+fn version_negotiation_single_handshake_flight() {
+    let mut client = new_client(ConnectionParameters::default().single_handshake_flight(true));
+    let mut now = now();
+    let initial = client.process_output(now).dgram().expect("Initial");
+    _ = client.process_output(now).dgram().expect("Initial");
+    assert_eq!(*client.state(), State::SingleFlightSent);
+
+    let vn = create_vn(&initial, &[Version::Version2.wire_version()]);
+    client.process_input(datagram(vn), now);
+    assert_eq!(client.version(), Version::Version2);
+    assert_eq!(*client.state(), State::Init);
+
+    // Drop the restarted flight. The next datagram is a PTO probe.
+    assert!(client.process_output(now).dgram().is_some());
+    assert_eq!(*client.state(), State::WaitInitial);
+    assert!(client.process_output(now).dgram().is_some());
+    loop {
+        match client.process_output(now) {
+            Output::Callback(t) => now += t,
+            Output::Datagram(_) => break,
+            Output::None => panic!("client stopped: {:?}", client.state()),
+        }
+    }
+    assert_eq!(*client.state(), State::WaitInitial);
+}
+
+/// An ignored Version Negotiation packet is no response: the client still
+/// closes at the first PTO.
+#[test]
+fn version_negotiation_ignored_single_handshake_flight() {
+    let mut client = new_client(ConnectionParameters::default().single_handshake_flight(true));
+    let mut now = now();
+    let initial = client.process_output(now).dgram().expect("Initial");
+    _ = client.process_output(now).dgram().expect("Initial");
+
+    let vn = create_vn(&initial, &[0x1a1a_1a1a, Version::default().wire_version()]);
+    client.process_input(datagram(vn), now);
+    assert_eq!(1, client.stats().dropped_rx);
+    assert_eq!(*client.state(), State::SingleFlightSent);
+
+    loop {
+        match client.process_output(now) {
+            Output::Callback(t) => now += t,
+            Output::None => break,
+            Output::Datagram(_) => panic!("unexpected probe"),
+        }
+    }
+    assert!(matches!(
+        client.state(),
+        State::Closed(CloseReason::Transport(Error::NoHandshakeResponse))
+    ));
+}
