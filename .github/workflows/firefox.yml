@@ -100,8 +100,8 @@ jobs:
             done
           } >> Cargo.toml
 
-          # shellcheck disable=SC2086
-          cargo update $NEQO_CRATES
+          # Naming the crates would also re-resolve nss-rs to its latest commit.
+          cargo update --workspace
 
           for crate in $NEQO_CRATES; do
             version=$(jq -r ".[] | select(.name == \"$crate\") | .version" ../neqo-versions.json)
